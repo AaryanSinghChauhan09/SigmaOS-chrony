@@ -1,9 +1,9 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 SigmaOS Contributors
 
 //! SigmaTime - Time Synchronization Service
 //!
-//! SigmaTime provides time synchronization for SigmaOS, inspired by NTP and systemd-timesyncd.
+//! SigmaTime provides time synchronization for SigmaOS, SigmaOS-native component
 
 extern crate alloc;
 
