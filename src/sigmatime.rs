@@ -304,7 +304,7 @@ impl SigmaTime {
     pub fn add_ntp_server(&mut self, server: NtpServer) {
         self.ntp_servers.push(server);
         // Sort by priority (lower is higher priority)
-        self.ntp_servers.sort_by(|a, b| a.priority.cmp(&b.priority));
+        self.ntp_servers.sort_by_key(|a| a.priority);
     }
 
     /// Remove an NTP server
