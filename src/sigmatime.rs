@@ -368,36 +368,37 @@ impl SigmaTime {
         self.sync_status = SyncStatus::Syncing;
         self.stats.increment_attempts();
 
-        // Try enabled NTP servers in priority order
-        #[allow(clippy::never_loop)]
-        for server in self.enabled_ntp_servers() {
-            // In a real implementation, this would perform actual NTP synchronization
-            // For now, we simulate a successful sync
-            let server_address = server.address.clone();
-
-            // Simulate successful sync
-            self.stats.increment_success();
-            self.stats
-                .update_last_sync(current_timestamp, server_address.clone());
-            self.time_source = TimeSource::NtpServer;
-            self.sync_status = SyncStatus::Synced;
-
-            // Simulate time adjustment (small drift correction)
-            let simulated_offset = 50; // 50ms offset
-            self.stats.set_offset(simulated_offset);
-            self.stats.set_root_delay(100);
-            self.stats.set_root_dispersion(50);
-
-            // Update current time (in real implementation, this would be from NTP)
-            self.current_time = current_timestamp;
-
-            return Ok(format!("Synced with {}", server_address));
+        // Try enabled NTP servers in priority order with real SNTP
+        // exchanges (UDP/123, RFC 4330).
+        let servers: Vec<NtpServer> = self.enabled_ntp_servers().into_iter().cloned().collect();
+        for server in servers {
+            match sntp_query(&server.address, server.port) {
+                Ok(reply) => {
+                    self.stats.increment_success();
+                    self.stats.update_last_sync(
+                        current_timestamp,
+                        format!("{}:{}", server.address, server.port),
+                    );
+                    self.time_source = TimeSource::NtpServer;
+                    self.sync_status = SyncStatus::Synced;
+                    self.stats.set_offset(reply.offset_ms);
+                    self.stats.set_root_delay(reply.delay_ms.max(0) as u64);
+                    self.stats.set_root_dispersion(0);
+                    // Corrected time = local time + measured offset.
+                    self.current_time =
+                        (current_timestamp as i128 + reply.offset_ms as i128).max(0) as u64;
+                    return Ok(format!(
+                        "Synced with {}:{} (offset {}ms)",
+                        server.address, server.port, reply.offset_ms
+                    ));
+                }
+                Err(_) => continue,
+            }
         }
 
-        // No enabled servers
         self.stats.increment_failure();
         self.sync_status = SyncStatus::Error;
-        Err("No enabled NTP servers available".to_string())
+        Err("No reachable NTP servers".to_string())
     }
 
     /// Synchronize RTC with system time
@@ -410,9 +411,18 @@ impl SigmaTime {
             return Err("SigmaTime not running".to_string());
         }
 
-        // In a real implementation, this would write to the hardware RTC
-        // For now, we just return success
-        Ok(())
+        // Write the system clock to the hardware RTC.
+        let status = std::process::Command::new("hwclock")
+            .args(["--systohc"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map_err(|e| format!("hwclock: {e}"))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err("hwclock --systohc failed".to_string())
+        }
     }
 
     /// Check if synchronization is needed
@@ -423,10 +433,9 @@ impl SigmaTime {
         }
     }
 
-    /// Get time as formatted string
+    /// Get time as formatted string (UTC, `YYYY-MM-DD HH:MM:SS`).
     pub fn formatted_time(&self) -> String {
-        // In a real implementation, this would format the time properly
-        format!("{}s since epoch", self.current_time)
+        format_unix_time(self.current_time)
     }
 
     /// Get server statistics
@@ -513,8 +522,150 @@ pub fn get_current_time() -> Option<u64> {
     get_sigmatime().map(|time| time.current_time())
 }
 
+// ---------------------------------------------------------------------------
+// SNTP (RFC 4330) client
+// ---------------------------------------------------------------------------
+
+const NTP_PACKET_LEN: usize = 48;
+/// Seconds between the NTP epoch (1900-01-01) and the Unix epoch.
+const NTP_UNIX_EPOCH_DELTA: i64 = 2_208_988_800;
+
+/// Result of a single SNTP exchange.
+#[derive(Debug, Clone, Copy)]
+pub struct SntpReply {
+    /// Server clock offset relative to local clock, in milliseconds.
+    pub offset_ms: i64,
+    /// Round-trip delay, in milliseconds.
+    pub delay_ms: i64,
+    /// Stratum reported by the server.
+    pub stratum: u8,
+}
+
+/// NTP timestamp as fixed-point ticks: `secs << 32 | frac`.
+type NtpTicks = i128;
+
+fn unix_now_ticks() -> NtpTicks {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let secs = now.as_secs() as i64 + NTP_UNIX_EPOCH_DELTA;
+    let frac = ((now.subsec_nanos() as u64) << 32) / 1_000_000_000;
+    ((secs as i128) << 32) | frac as i128
+}
+
+fn write_ntp_ts(b: &mut [u8], off: usize, ticks: NtpTicks) {
+    let secs = (ticks >> 32) as i32;
+    let frac = (ticks & 0xFFFF_FFFF) as u32;
+    b[off..off + 4].copy_from_slice(&secs.to_be_bytes());
+    b[off + 4..off + 8].copy_from_slice(&frac.to_be_bytes());
+}
+
+/// Query one NTP server and return its clock offset/delay/stratum.
+///
+/// Sends a 48-byte client request (LI=0, VN=3, Mode=3) and computes
+/// the offset as `((t2 - t1) + (t3 - t4)) / 2` per RFC 4330.
+pub fn sntp_query(address: &str, port: u16) -> Result<SntpReply, String> {
+    use std::net::ToSocketAddrs;
+    use std::time::Duration;
+
+    let timeout = Duration::from_secs(3);
+    let sock = std::net::UdpSocket::bind("0.0.0.0:0").map_err(|e| format!("bind: {e}"))?;
+    sock.set_read_timeout(Some(timeout))
+        .map_err(|e| format!("set timeout: {e}"))?;
+    sock.set_write_timeout(Some(timeout))
+        .map_err(|e| format!("set timeout: {e}"))?;
+
+    let dest_str = format!("{address}:{port}");
+    let dest = dest_str
+        .to_socket_addrs()
+        .map_err(|e| format!("resolve {dest_str}: {e}"))?
+        .next()
+        .ok_or_else(|| format!("no address for {dest_str}"))?;
+
+    let mut req = [0u8; NTP_PACKET_LEN];
+    req[0] = 0x1B; // LI=0, VN=3, Mode=3 (client)
+    let t1 = unix_now_ticks();
+    write_ntp_ts(&mut req, 40, t1);
+
+    sock.send_to(&req, dest).map_err(|e| format!("send: {e}"))?;
+
+    let mut resp = [0u8; NTP_PACKET_LEN];
+    let (n, _) = sock
+        .recv_from(&mut resp)
+        .map_err(|e| format!("recv: {e}"))?;
+    if n < NTP_PACKET_LEN {
+        return Err(format!("short NTP reply: {n} bytes"));
+    }
+    let t4 = unix_now_ticks();
+
+    let stratum = resp[1];
+    if stratum == 0 {
+        return Err("Kiss-o'-death or unsynchronized server".into());
+    }
+
+    let t2 = ((i32::from_be_bytes(resp[32..36].try_into().unwrap()) as i128) << 32)
+        | u32::from_be_bytes(resp[36..40].try_into().unwrap()) as i128;
+    let t3 = ((i32::from_be_bytes(resp[40..44].try_into().unwrap()) as i128) << 32)
+        | u32::from_be_bytes(resp[44..48].try_into().unwrap()) as i128;
+
+    // offset = ((t2 - t1) + (t3 - t4)) / 2   (in 2^-32 s ticks)
+    let offset_ticks = ((t2 - t1) + (t3 - t4)) / 2;
+    let delay_ticks = (t4 - t1) - (t3 - t2);
+
+    const TICKS_PER_MS: i128 = (1i128 << 32) / 1000;
+    Ok(SntpReply {
+        offset_ms: (offset_ticks / TICKS_PER_MS) as i64,
+        delay_ms: (delay_ticks / TICKS_PER_MS) as i64,
+        stratum,
+    })
+}
+
+/// Format a Unix timestamp (seconds) as `YYYY-MM-DD HH:MM:SS` UTC.
+fn format_unix_time(secs: u64) -> String {
+    // Civil-from-days algorithm (Howard Hinnant).
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let (hh, mm, ss) = (rem / 3600, (rem % 3600) / 60, rem % 60);
+
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64; // [0, 146096]
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365; // [0, 399]
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
+    let mp = (5 * doy + 2) / 153; // [0, 11]
+    let d = doy - (153 * mp + 2) / 5 + 1; // [1, 31]
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }; // [1, 12]
+    let year = if m <= 2 { y + 1 } else { y };
+
+    alloc::format!("{year:04}-{m:02}-{d:02} {hh:02}:{mm:02}:{ss:02} UTC")
+}
+
 #[cfg(test)]
 mod tests {
+    /// Spawn a minimal fake NTP server on localhost answering one
+    /// request with stratum 2 and current-time timestamps.
+    fn spawn_fake_ntp() -> (String, u16) {
+        let sock = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let port = sock.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 48];
+            if let Ok((n, peer)) = sock.recv_from(&mut buf) {
+                if n >= 48 {
+                    let mut resp = [0u8; 48];
+                    resp[0] = 0x24; // LI=0, VN=4, Mode=4 (server)
+                    resp[1] = 2;
+                    resp[24..32].copy_from_slice(&buf[40..48]);
+                    let t = unix_now_ticks();
+                    write_ntp_ts(&mut resp, 32, t);
+                    write_ntp_ts(&mut resp, 40, t);
+                    let _ = sock.send_to(&resp, peer);
+                }
+            }
+        });
+        ("127.0.0.1".to_string(), port)
+    }
+
     use super::*;
 
     static GLOBAL_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -625,7 +776,8 @@ mod tests {
         let mut time = SigmaTime::with_default_config();
         time.start();
 
-        let server = NtpServer::new("pool.ntp.org".to_string());
+        let (addr, port) = spawn_fake_ntp();
+        let server = NtpServer::new(addr).with_port(port);
         time.add_ntp_server(server);
 
         let result = time.sync_time(1000);
@@ -656,7 +808,8 @@ mod tests {
         let mut time = SigmaTime::with_default_config();
         time.start();
 
-        let server = NtpServer::new("pool.ntp.org".to_string());
+        let (addr, port) = spawn_fake_ntp();
+        let server = NtpServer::new(addr).with_port(port);
         time.add_ntp_server(server);
 
         time.sync_time(1000).unwrap();
@@ -683,15 +836,36 @@ mod tests {
         let _guard = GLOBAL_TEST_LOCK.lock().unwrap();
         init_sigmatime_default();
 
+        let (addr, port) = spawn_fake_ntp();
         {
             let mut time = get_sigmatime().unwrap();
             time.start();
-            let server = NtpServer::new("pool.ntp.org".to_string());
+            let server = NtpServer::new(addr).with_port(port);
             time.add_ntp_server(server);
         }
 
         let result = sync_time(1000);
         assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_sync_time_no_reachable_servers() {
+        let mut time = SigmaTime::with_default_config();
+        time.start();
+        // Port 1 on localhost refuses immediately.
+        let server = NtpServer::new("127.0.0.1".to_string()).with_port(1);
+        time.add_ntp_server(server);
+        let err = time.sync_time(1000).unwrap_err();
+        assert!(err.contains("No reachable"));
+        assert_eq!(time.sync_status(), SyncStatus::Error);
+    }
+
+    #[test]
+    fn test_formatted_time() {
+        let mut time = SigmaTime::with_default_config();
+        // 2024-01-02 03:04:05 UTC = 1704164645
+        time.set_time(1704164645);
+        assert_eq!(time.formatted_time(), "2024-01-02 03:04:05 UTC");
     }
 
     #[test]
