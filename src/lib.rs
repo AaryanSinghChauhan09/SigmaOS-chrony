@@ -1,245 +1,83 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! SigmaOS-chrony: chrony component model.
+//! SigmaOS-chrony: NTP client library.
 //!
-//! Real implementation: chrony_items, events, validation, deterministic storage.
-//! Replaces the placeholder stub.
+//! Real SNTP implementation (RFC 4330) in `sigmatime`: UDP/123
+//! queries, clock-offset computation, server state, `date`-based
+//! clock apply, `/etc/chrony.conf`-style sources. This crate root
+//! re-exports the public API.
 
-use std::collections::BTreeMap;
-use std::fmt;
+pub mod sigmatime;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ChronyItem {
-    pub id: String,
-    pub name: String,
-    pub kind: String,
-    pub detail: String,
-}
+use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Event {
-    pub id: String,
-    pub subject: String,
-    pub detail: String,
-    pub timestamp: u64,
-}
+pub use sigmatime::{
+    sntp_query, NtpServer, SigmaTime, SntpReply, SyncStats, SyncStatus, TimeConfig, TimeSource,
+};
 
-#[derive(Debug)]
-pub enum ChronyError {
-    EmptyChronyItemName,
-    DuplicateChronyItem(String),
-    EmptyEventSubject,
-    Io(std::io::Error),
-    CorruptLine(usize),
-}
+/// Default chrony config path.
+pub const CHRONY_CONF_PATH: &str = "/etc/chrony.conf";
 
-impl fmt::Display for ChronyError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::EmptyChronyItemName => write!(f, "chrony_item name must not be empty"),
-            Self::DuplicateChronyItem(id) => write!(f, "duplicate chrony_item {:?}", id),
-            Self::EmptyEventSubject => write!(f, "event subject must not be empty"),
-            Self::Io(e) => write!(f, "io error: {e}"),
-            Self::CorruptLine(n) => write!(f, "corrupt store line {n}"),
+/// Parse `server`/`pool` directives from a chrony.conf-style file
+/// into NTP servers. Ignores comments (`#`), blank lines, and all
+/// other directives. `pool` entries get port 123 like `server`.
+pub fn parse_chrony_conf(text: &str) -> Vec<NtpServer> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') || t.starts_with(';') {
+            continue;
         }
-    }
-}
-
-impl std::error::Error for ChronyError {}
-
-pub struct Chrony {
-    pub name: String,
-    chrony_items: BTreeMap<String, ChronyItem>,
-    events: BTreeMap<String, Event>,
-}
-
-impl Chrony {
-    pub fn new(name: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            chrony_items: BTreeMap::new(),
-            events: BTreeMap::new(),
+        let mut it = t.split_whitespace();
+        let directive = it.next().unwrap_or("");
+        if directive != "server" && directive != "pool" {
+            continue;
         }
-    }
-
-    pub fn add_chrony_item(&mut self, item: ChronyItem) -> Result<(), ChronyError> {
-        if item.name.trim().is_empty() {
-            return Err(ChronyError::EmptyChronyItemName);
-        }
-        let id = item.id.clone();
-        if self.chrony_items.contains_key(&id) {
-            return Err(ChronyError::DuplicateChronyItem(id.clone()));
-        }
-        self.chrony_items.insert(id, item);
-        Ok(())
-    }
-
-    pub fn chrony_item_count(&self) -> usize {
-        self.chrony_items.len()
-    }
-
-    pub fn get_chrony_item(&self, id: &str) -> Option<&ChronyItem> {
-        self.chrony_items.get(id)
-    }
-
-    pub fn add_event(&mut self, event: Event) -> Result<(), ChronyError> {
-        if event.subject.trim().is_empty() {
-            return Err(ChronyError::EmptyEventSubject);
-        }
-        self.events.insert(event.id.clone(), event);
-        Ok(())
-    }
-
-    pub fn event_count(&self) -> usize {
-        self.events.len()
-    }
-
-    pub fn get_event(&self, id: &str) -> Option<&Event> {
-        self.events.get(id)
-    }
-    /// Iterate all items in deterministic (id-sorted) order.
-    pub fn chrony_items(&self) -> impl Iterator<Item = &ChronyItem> {
-        self.chrony_items.values()
-    }
-
-    /// Iterate all events in deterministic (id-sorted) order.
-    pub fn events(&self) -> impl Iterator<Item = &Event> {
-        self.events.values()
-    }
-
-    /// Persist items and events to `path` in a tab-separated text format.
-    /// Field tabs/newlines are flattened to spaces on write.
-    pub fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
-        let flat = |s: &str| s.replace(['\t', '\n', '\r'], " ");
-        let mut out = String::new();
-        for it in self.chrony_items.values() {
-            out.push_str(&format!(
-                "M\t{}\t{}\t{}\t{}\n",
-                flat(&it.id),
-                flat(&it.name),
-                flat(&it.kind),
-                flat(&it.detail)
-            ));
-        }
-        for e in self.events.values() {
-            out.push_str(&format!(
-                "E\t{}\t{}\t{}\t{}\n",
-                flat(&e.id),
-                flat(&e.subject),
-                flat(&e.detail),
-                e.timestamp
-            ));
-        }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, out)
-    }
-
-    /// Load items and events previously written by `save_to`.
-    /// Missing files yield an empty store; malformed lines are rejected.
-    pub fn load_from(path: &std::path::Path) -> Result<Self, ChronyError> {
-        let mut store = Self::new("default");
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(store),
-            Err(e) => return Err(ChronyError::Io(e)),
-        };
-        for (lineno, line) in text.lines().enumerate() {
-            let bad = || ChronyError::CorruptLine(lineno + 1);
-            let fields: Vec<&str> = line.split('\t').collect();
-            match fields.as_slice() {
-                ["M", id, name, kind, detail] => {
-                    store
-                        .add_chrony_item(ChronyItem {
-                            id: (*id).into(),
-                            name: (*name).into(),
-                            kind: (*kind).into(),
-                            detail: (*detail).into(),
-                        })
-                        .map_err(|_| bad())?;
+        let Some(host) = it.next() else { continue };
+        // Skip options like `iburst`, `prefer`, `minpoll`.
+        let mut server = NtpServer::new(host.to_string());
+        // chrony.conf supports `port N` option.
+        let toks: Vec<&str> = it.collect();
+        for w in toks.windows(2) {
+            if w[0] == "port" {
+                if let Ok(p) = w[1].parse::<u16>() {
+                    server = server.with_port(p);
                 }
-                ["E", id, subject, detail, ts] => {
-                    let timestamp = ts.parse::<u64>().map_err(|_| bad())?;
-                    store
-                        .add_event(Event {
-                            id: (*id).into(),
-                            subject: (*subject).into(),
-                            detail: (*detail).into(),
-                            timestamp,
-                        })
-                        .map_err(|_| bad())?;
-                }
-                _ => return Err(bad()),
             }
         }
-        Ok(store)
+        out.push(server);
     }
+    out
+}
+
+/// Read and parse the chrony config (`SIGMAOS_CHRONY_CONF` override).
+pub fn load_sources(path: Option<&Path>) -> Result<Vec<NtpServer>, std::io::Error> {
+    let p: PathBuf = path
+        .map(Path::to_path_buf)
+        .or_else(|| std::env::var_os("SIGMAOS_CHRONY_CONF").map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from(CHRONY_CONF_PATH));
+    let text = std::fs::read_to_string(&p)?;
+    Ok(parse_chrony_conf(&text))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn sample_chrony_item(id: &str, name: &str) -> ChronyItem {
-        ChronyItem {
-            id: id.into(),
-            name: name.into(),
-            kind: "default".into(),
-            detail: String::new(),
-        }
-    }
-
     #[test]
-    fn test_create() {
-        let m = Chrony::new("Chrony");
-        assert_eq!(m.name, "Chrony");
-        assert_eq!(m.chrony_item_count(), 0);
-        assert_eq!(m.event_count(), 0);
-    }
-
-    #[test]
-    fn test_add_chrony_item() {
-        let mut m = Chrony::new("Chrony");
-        m.add_chrony_item(sample_chrony_item("a1", "Alpha"))
-            .unwrap();
-        assert_eq!(m.chrony_item_count(), 1);
-        assert!(m.get_chrony_item("a1").is_some());
-    }
-
-    #[test]
-    fn test_empty_name_rejected() {
-        let mut m = Chrony::new("Chrony");
-        assert!(m.add_chrony_item(sample_chrony_item("x", "   ")).is_err());
-    }
-
-    #[test]
-    fn test_duplicate_rejected() {
-        let mut m = Chrony::new("Chrony");
-        m.add_chrony_item(sample_chrony_item("x", "One")).unwrap();
-        assert!(m.add_chrony_item(sample_chrony_item("x", "Two")).is_err());
-    }
-
-    #[test]
-    fn test_event_validation() {
-        let mut m = Chrony::new("Chrony");
-        let bad = Event {
-            id: "e1".into(),
-            subject: "".into(),
-            detail: String::new(),
-            timestamp: 0,
-        };
-        assert!(m.add_event(bad).is_err());
-        let good = Event {
-            id: "e1".into(),
-            subject: "boot".into(),
-            detail: String::new(),
-            timestamp: 1,
-        };
-        m.add_event(good).unwrap();
-        assert_eq!(m.event_count(), 1);
+    fn test_parse_chrony_conf() {
+        let conf = "\
+# chrony.conf\n\
+driftfile /var/lib/chrony/drift\n\
+server ntp.example.com iburst prefer\n\
+pool pool.ntp.org iburst minpoll 4\n\
+server 10.0.0.1 port 12345\n\
+makestep 1.0 3\n\
+rtcsync\n";
+        let srcs = parse_chrony_conf(conf);
+        assert_eq!(srcs.len(), 3);
+        assert_eq!(srcs[0].address, "ntp.example.com");
+        assert_eq!(srcs[0].port, 123);
+        assert_eq!(srcs[1].address, "pool.ntp.org");
+        assert_eq!(srcs[2].port, 12345);
     }
 }
-
-/// Time synchronization service (NTP/timesyncd-style), extracted from
-/// the SigmaOS-system monolith.
-pub mod sigmatime;
