@@ -821,7 +821,7 @@ mod tests {
 
     #[test]
     fn test_add_ntp_server_convenience() {
-        let _guard = GLOBAL_TEST_LOCK.lock().unwrap();
+        let _guard = GLOBAL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         init_sigmatime_default();
 
         let before = get_sigmatime().unwrap().ntp_servers().len();
@@ -833,7 +833,7 @@ mod tests {
 
     #[test]
     fn test_sync_time_convenience() {
-        let _guard = GLOBAL_TEST_LOCK.lock().unwrap();
+        let _guard = GLOBAL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         init_sigmatime_default();
 
         let (addr, port) = spawn_fake_ntp();
@@ -870,7 +870,7 @@ mod tests {
 
     #[test]
     fn test_get_current_time_convenience() {
-        let _guard = GLOBAL_TEST_LOCK.lock().unwrap();
+        let _guard = GLOBAL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         init_sigmatime_default();
 
         {
