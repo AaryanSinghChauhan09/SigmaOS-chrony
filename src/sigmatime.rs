@@ -497,7 +497,7 @@ pub fn init_sigmatime_default() {
 pub fn get_sigmatime() -> Option<std::sync::MutexGuard<'static, SigmaTime>> {
     SIGMATIME_INSTANCE
         .get()
-        .map(|m| m.lock().expect("SigmaTime lock poisoned"))
+        .map(|m| m.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
 /// Convenience function to add an NTP server
