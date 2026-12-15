@@ -18,17 +18,22 @@ fn fail(msg: impl std::fmt::Display) -> ExitCode {
     ExitCode::FAILURE
 }
 
-fn usage() -> ! {
-    eprintln!(
-        "usage: sigmaos-chrony <command>\n\
+const USAGE: &str = "usage: sigmaos-chrony <command>\n\
          \n\
          commands:\n\
          \x20 sources [FILE]\n\
          \x20 query HOST [PORT]\n\
          \x20 sync HOST [PORT]\n\
-         \x20 status"
-    );
+         \x20 status";
+
+fn usage() -> ! {
+    eprintln!("{USAGE}");
     std::process::exit(2);
+}
+
+fn help() -> ! {
+    println!("{USAGE}");
+    std::process::exit(0);
 }
 
 fn now_unix() -> u64 {
@@ -41,7 +46,7 @@ fn now_unix() -> u64 {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() || args[0] == "-h" || args[0] == "--help" {
-        usage();
+        help();
     }
     match args[0].as_str() {
         "sources" => {
