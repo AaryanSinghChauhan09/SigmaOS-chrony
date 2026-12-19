@@ -1,10 +1,16 @@
-// Integration test for SigmaOS-chrony
-// Verifies the crate builds and links as a dependency.
-#![allow(unused_imports)]
+// SPDX-License-Identifier: GPL-3.0-or-later
+#![forbid(unsafe_code)]
 
-use chrony as _;
+use chrony::parse_chrony_conf;
 
 #[test]
-fn crate_links_and_runs() {
-    assert_eq!(2 + 2, 4);
+fn parse_chrony_conf_reads_pool_and_server_entries() {
+    // Arrange
+    let conf = "# comment\npool deb.debian.org iburst\nserver time.sigmaos.invalid iburst\n";
+
+    // Act
+    let servers = parse_chrony_conf(conf);
+
+    // Assert
+    assert_eq!(servers.len(), 2);
 }
