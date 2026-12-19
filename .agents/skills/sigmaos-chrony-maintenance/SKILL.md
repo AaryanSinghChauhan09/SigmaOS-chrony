@@ -1,6 +1,6 @@
 ---
 name: sigmaos-chrony-maintenance
-description: Maintain SigmaOS-chrony (system): Chrony
+description: "Maintain SigmaOS-chrony (system): Chrony"
 ---
 
 # SigmaOS-chrony Maintenance & Parity Skill
