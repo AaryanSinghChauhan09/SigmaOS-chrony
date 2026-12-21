@@ -3,7 +3,7 @@ name = "SigmaOS-chrony"
 tier = 2
 stability = "beta"
 language = "rust"
-description = "Chrony"
+description = "SigmaOS-chrony — Localization component for SigmaOS."
 upstream = []
 
 [contract]
