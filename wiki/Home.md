@@ -4,7 +4,7 @@ Chrony
 
 ## Overview
 
-`SigmaOS-chrony` is a SigmaOS component repository. It follows the fleet-wide
+`SigmaOS-chrony` — NTP client library — SNTP implementation (RFC 4330): UDP/123 queries, clock-offset computation, chrony.conf-style sources. It follows the fleet-wide
 engineering principles: single responsibility, fail-fast errors, secure
 defaults, AAA-tested code, and SigmaOS identity only.
 
