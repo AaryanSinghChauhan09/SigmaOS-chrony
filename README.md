@@ -1,6 +1,6 @@
 # SigmaOS-chrony
 
-- **Description:** SigmaOS-chrony — Localization component for SigmaOS.
+- **Description:** NTP client library — SNTP implementation (RFC 4330): UDP/123 queries, clock-offset computation, chrony.conf-style sources
 - **Language:** rust · **Maturity:** Implemented
 - **Implementation:** Rust crate — 3 source file(s), ~1093 non-empty LOC
 - **Tests:** `tests/` present
