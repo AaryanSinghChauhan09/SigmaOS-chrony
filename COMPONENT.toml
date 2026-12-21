@@ -7,7 +7,7 @@ description = "NTP client library — SNTP implementation (RFC 4330): UDP/123 qu
 upstream = []
 
 [contract]
-provides = ["component"]
+provides = ["sigmaos-chrony"]
 depends_on = []
 
 [maturity]
