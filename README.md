@@ -1,6 +1,6 @@
 # SigmaOS-chrony
 
-- **Description:** Chrony
+- **Description:** SigmaOS-chrony — Localization component for SigmaOS.
 - **Language:** rust · **Maturity:** Implemented
 - **Implementation:** Rust crate — 3 source file(s), ~1093 non-empty LOC
 - **Tests:** `tests/` present
