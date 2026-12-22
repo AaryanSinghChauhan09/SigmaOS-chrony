@@ -4,7 +4,7 @@ Chrony
 
 ## Component contract
 
-- **Provides:** component
+- **Provides:** `sigmaos-chrony`
 - **Maturity:** Implemented
 - **Language:** rust
 
