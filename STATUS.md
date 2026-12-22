@@ -4,7 +4,7 @@
 
 ## 1. Current Working Status
 
-- **Description:** Chrony
+- **Description:** NTP client library — SNTP implementation (RFC 4330): UDP/123 queries, clock-offset computation, chrony.conf-style sources
 - **Working State:** **Implemented & Tested**
 - **Component Metadata:** Name `SigmaOS-chrony` · Version `0.1.0` · Kind `localization` · Category `Localization`
 - **Declared Maturity:** `Implemented` | **Active Registry (`COMPONENTS-ACTIVE.toml`):** No
