@@ -4,6 +4,7 @@ tier = 2
 stability = "beta"
 language = "rust"
 description = "NTP client library — SNTP implementation (RFC 4330): UDP/123 queries, clock-offset computation, chrony.conf-style sources"
+license = "GPL-3.0-or-later"
 upstream = []
 
 [contract]
