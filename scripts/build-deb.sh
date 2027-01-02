@@ -61,7 +61,7 @@ trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "${STAGE}/DEBIAN" \
          "${STAGE}/usr/bin" \
          "${STAGE}/usr/share/doc/sigmaos-chrony"
-install -m 755 "target/${TARGET_SUBDIR}${PROFILE}/SigmaOS_chrony" \
+install -m 755 "target/${TARGET_SUBDIR}${PROFILE}/SigmaOS-chrony" \
         "${STAGE}/usr/bin/sigmaos-chrony"
 install -m 644 debian/copyright \
         "${STAGE}/usr/share/doc/sigmaos-chrony/copyright"
