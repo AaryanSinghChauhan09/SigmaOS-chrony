@@ -2,6 +2,7 @@
 
 - [Home](Home.md)
 - [chrony_Wiki](chrony_Wiki.md) — SigmaOS-chrony Component Wiki
+- [Development-Plan](Development-Plan.md) — SigmaOS-chrony — Development Plan
 - [Regression-matrix](Regression-matrix.md) — SigmaOS-SigmaOS-chrony — Regression Matrix
 - [SIGMAOS-CHRONY_Wiki](SIGMAOS-CHRONY_Wiki.md) — SigmaOS-SigmaOS-chrony Component Wiki
 
