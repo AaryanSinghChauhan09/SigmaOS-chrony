@@ -1,0 +1,1 @@
+**SigmaOS-chrony** · [Repository](https://github.com/AaryanSinghChauhan09/SigmaOS-chrony) · [Issues](https://github.com/AaryanSinghChauhan09/SigmaOS-chrony/issues) · [SigmaOS Wiki](https://github.com/AaryanSinghChauhan09/SigmaOS/wiki)
